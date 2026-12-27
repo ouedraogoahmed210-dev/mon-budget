@@ -655,16 +655,50 @@ $('hello').textContent = new Date().getHours() >= 18 ? 'Bonsoir' : 'Bonjour';
 setTab(['mois', 'hist', 'cats', 'set'].includes(S.tab) ? S.tab : 'mois');
 renderHero();
 
-// data : tout est stocké sur cet appareil (localStorage), rien ne part sur un serveur
+// data : tout est stocké sur cet appareil, rien ne part sur un serveur.
+// Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
+// et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
-let DB = {tx: {}, cats: {}};
-function loadDB() {
-  try { const x = JSON.parse(localStorage.getItem(KEY) || 'null'); if (x && typeof x === 'object') DB = {tx: x.tx && typeof x.tx === 'object' ? x.tx : {}, cats: x.cats && typeof x.cats === 'object' ? x.cats : {}}; } catch (e) {}
+let DB = {tx: {}, cats: {}}, savedAt = 0;
+let idbP = null;
+function idb() {
+  if (!idbP) idbP = new Promise((res, rej) => {
+    if (!self.indexedDB) return rej(new Error('no idb'));
+    const r = indexedDB.open('mon-budget', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
+  }).catch(e => { idbP = null; throw e; });
+  return idbP;
 }
-function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({v: 1, tx: DB.tx, cats: DB.cats})); }
-  catch (e) { const err = new Error('save'); err.code = /quota/i.test(e?.name || '') ? 'quota_exceeded' : 'save_failed'; throw err; }
+async function idbGet(k) { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function idbSet(k, v) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    let t; try { t = db.transaction('kv', 'readwrite', {durability: 'strict'}); } catch (e) { t = db.transaction('kv', 'readwrite'); }
+    t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = t.onabort = () => rej(t.error);
+  });
+}
+const parseDB = x => x && typeof x === 'object' ? {tx: x.tx && typeof x.tx === 'object' ? x.tx : {}, cats: x.cats && typeof x.cats === 'object' ? x.cats : {}, at: Number(x.at) || 0} : null;
+const record = () => ({v: 1, at: savedAt, tx: DB.tx, cats: DB.cats});
+const hasData = () => Object.keys(DB.tx).length + Object.keys(DB.cats).length > 0;
+function loadDB() {
+  try { const x = parseDB(JSON.parse(localStorage.getItem(KEY) || 'null')); if (x) { DB = {tx: x.tx, cats: x.cats}; savedAt = x.at; } } catch (e) {}
+}
+async function persist() {
+  savedAt = Date.now();
+  const rec = record(); let lsErr = null, idbErr = null;
+  try { localStorage.setItem(KEY, JSON.stringify(rec)); } catch (e) { lsErr = e; }
+  try { await idbSet(KEY, rec); } catch (e) { idbErr = e; }
+  if (lsErr && idbErr) { const err = new Error('save'); err.code = /quota/i.test((lsErr?.name || '') + (idbErr?.name || '')) ? 'quota_exceeded' : 'save_failed'; throw err; }
+}
+async function mergeStores() {
+  const x = parseDB(await idbGet(KEY));
+  if (x && x.at > savedAt) { DB = {tx: x.tx, cats: x.cats}; savedAt = x.at; try { localStorage.setItem(KEY, JSON.stringify(record())); } catch (e) {} }
+  else if (hasData() && (!x || x.at < savedAt || !savedAt)) { if (!savedAt) savedAt = Date.now(); await idbSet(KEY, record()); }
+  const p = await idbGet(PKEY);
+  if (p && typeof p === 'object' && (Number(p.at) || 0) > (Number(P.at) || 0)) { P = {...P, ...p}; try { localStorage.setItem(PKEY, JSON.stringify(P)); } catch (e) {} }
+  else if (P.name || P.photo || P.lastExport) await idbSet(PKEY, P);
 }
 const snap = name => ({docs: Object.entries(DB[name]).map(([id, x]) => ({id, data: () => x})), metadata: {fromCache: false}});
 const emit = name => { for (const cb of subs[name]) cb(snap(name)); };
@@ -675,8 +709,8 @@ function col(name) {
       id = id || newId();
       return {
         id,
-        async set(data) { const old = DB[name][id]; DB[name][id] = data; try { persist(); } catch (e) { if (old === undefined) delete DB[name][id]; else DB[name][id] = old; throw e; } emit(name); },
-        async delete() { const old = DB[name][id]; delete DB[name][id]; try { persist(); } catch (e) { if (old !== undefined) DB[name][id] = old; throw e; } emit(name); }
+        async set(data) { const old = DB[name][id]; DB[name][id] = data; try { await persist(); } catch (e) { if (old === undefined) delete DB[name][id]; else DB[name][id] = old; throw e; } emit(name); },
+        async delete() { const old = DB[name][id]; delete DB[name][id]; try { await persist(); } catch (e) { if (old !== undefined) DB[name][id] = old; throw e; } emit(name); }
       };
     },
     onSnapshot(cb) { subs[name].push(cb); cb(snap(name)); }
@@ -686,7 +720,7 @@ function col(name) {
 // profil (photo et prénom)
 let P = {name: '', photo: '', lastExport: 0};
 try { P = {...P, ...(JSON.parse(localStorage.getItem(PKEY) || '{}') || {})}; } catch (e) {}
-const saveP = () => { try { localStorage.setItem(PKEY, JSON.stringify(P)); return true; } catch (e) { return false; } };
+const saveP = () => { P.at = Date.now(); idbSet(PKEY, {...P}).catch(() => {}); try { localStorage.setItem(PKEY, JSON.stringify(P)); return true; } catch (e) { return !!self.indexedDB; } };
 const PH = 'icons/avatar-placeholder.svg';
 function renderProfile() {
   $('avaimg').src = $('setimg').src = P.photo || PH;
@@ -757,11 +791,11 @@ $('impfile').addEventListener('change', async e => {
     $('dimp').showModal();
   } catch (err) { $('imperr').textContent = 'Ce fichier n\'est pas une sauvegarde de Mon budget.'; }
 });
-function applyImport(replace) {
+async function applyImport(replace) {
   if (!pending) return;
   const before = {tx: DB.tx, cats: DB.cats};
   DB = replace ? {tx: pending.tx, cats: pending.cats} : {tx: {...pending.tx, ...DB.tx}, cats: {...pending.cats, ...DB.cats}};
-  try { persist(); } catch (e) { DB = before; $('imperr').textContent = 'L\'espace de stockage du téléphone est plein.'; $('dimp').close(); return; }
+  try { await persist(); } catch (e) { DB = before; $('imperr').textContent = 'L\'espace de stockage du téléphone est plein.'; $('dimp').close(); return; }
   if (pending.profile) { if (replace || !P.name) P.name = pending.profile.name || P.name; if (replace || !P.photo) P.photo = pending.profile.photo || P.photo; saveP(); }
   pending = null; $('dimp').close(); emit('tx'); emit('cats'); renderProfile();
   toast(replace ? 'Sauvegarde restaurée' : 'Sauvegarde ajoutée');
@@ -797,7 +831,10 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListe
 // démarrage
 let lsOk = true;
 try { localStorage.setItem('mon-budget:test', '1'); localStorage.removeItem('mon-budget:test'); } catch (e) { lsOk = false; }
+renderInstall(); renderStorage();
+(async () => {
 loadDB();
+try { await Promise.race([mergeStores(), new Promise(r => setTimeout(r, 2500))]); } catch (e) {}
 S.txCol = col('tx'); S.catCol = col('cats');
 S.txCol.onSnapshot(snap => {
   S.tx = snap.docs.map(d => { const x = d.data() || {}; return {id: d.id, type: x.type === 'in' ? 'in' : 'out', amount: Math.max(0, Math.round(Number(x.amount) || 0)), cat: String(x.cat || ''), date: String(x.date || ''), note: String(x.note || ''), ts: Number(x.ts) || 0}; });
@@ -813,7 +850,8 @@ S.catCol.onSnapshot(snap => {
 addEventListener('storage', e => { if (e.key === KEY) { loadDB(); emit('tx'); emit('cats'); } else if (e.key === PKEY) { try { P = {...P, ...JSON.parse(e.newValue || '{}')}; } catch (x) {} renderProfile(); } });
 if (!lsOk) banner('Ce navigateur bloque l\'enregistrement (navigation privée ?). Ouvre Mon budget dans une fenêtre normale pour garder tes comptes.');
 else if (S.tx.length >= 20 && (!P.lastExport || Date.now() - P.lastExport > 30 * 864e5)) banner('Pense à exporter une sauvegarde de tes comptes dans Réglages.');
-renderProfile(); renderInstall(); renderStorage();
+renderProfile();
+})();
 }
 </script>
 </body>
