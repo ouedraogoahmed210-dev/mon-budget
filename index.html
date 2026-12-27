@@ -85,6 +85,17 @@ button{cursor:pointer}
 .chleg div b{font-family:"Big Shoulders Display",sans-serif;font-size:24px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
 .chleg div span i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px}
 .chleg p{margin:8px 0 0;font-size:14px;color:var(--soft)}
+.sav .tot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:4px 0 10px}
+.sav .tot span{display:block;font-size:14px;color:var(--soft)}
+.sav .tot b{font-family:"Big Shoulders Display",sans-serif;font-size:clamp(28px,7vw,40px);font-weight:800;line-height:1.1}
+.sav .goal{margin:0 0 12px}
+.sav .goal .bar{height:14px;background:var(--bg);display:flex;overflow:hidden;border-radius:7px;margin:6px 0 4px}
+.sav .goal .bar i{display:block;height:100%;background:var(--gold)}
+.sav .gform{display:flex;gap:8px;margin:6px 0 12px}
+.sav .gform input{flex:1}
+.sav .gform button,.sav .glink{height:48px;padding:0 16px;border:1.5px solid var(--ink);border-radius:24px;background:none;font-weight:700}
+.sav .glink{height:40px;margin:0 0 12px}
+.sav h3{margin:14px 0 4px;font-size:16px}
 .week{background:var(--panel);border-radius:16px;padding:16px 16px 6px;margin:0 0 34px;border-left:4px solid var(--gold)}
 .week h2{font-size:28px}
 .week .row:last-child{border-bottom:0}
@@ -199,6 +210,7 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
         <div class="chleg" id="chleg"></div>
       </div>
       <div class="week" id="week"></div>
+      <div class="week sav" id="sav"></div>
       <div class="cols">
         <div>
           <h2>Par catégorie</h2>
@@ -461,6 +473,33 @@ function renderChart(outs, spent, list) {
     : '<p>Fixe un budget sur tes catégories (par mois ou par semaine) dans l\'onglet Catégories et budgets, et ce graphique te montrera ce qu\'il te reste.</p>' + (hors ? L('Dépensé ce mois', hors) : '');
 }
 
+// Épargne : les opérations de la catégorie Épargne (et des catégories dont le nom contient « pargne »)
+let goalEdit = false;
+function savIds() { const ids = new Set(['epargne']); for (const c of cats()) if (c.type === 'out' && /pargne/i.test(c.name)) ids.add(c.id); return ids; }
+function renderSav() {
+  const ids = savIds(), all = S.tx.filter(t => t.type === 'out' && ids.has(t.cat));
+  const end = S.month + '-31', inMonth = all.filter(t => t.date.slice(0, 7) === S.month);
+  const total = all.filter(t => t.date <= end).reduce((a, t) => a + t.amount, 0), month = inMonth.reduce((a, t) => a + t.amount, 0);
+  const goal = Number(P.goal) || 0;
+  let h = '<h2>Épargne</h2>';
+  if (!all.length && !goal && !goalEdit) { $('sav').innerHTML = h + '<p class="tip">Note une dépense dans la catégorie Épargne quand tu mets de l\'argent de côté : tu suivras ici ton total épargné, mois par mois.</p><button class="glink" id="goalset">Fixer un objectif d\'épargne</button>'; return; }
+  h += '<div class="tot"><div><span>Total épargné à fin ' + esc(mName(S.month)) + '</span><b>' + esc(F(total)) + '</b></div><div><span>Épargné en ' + esc(mName(S.month)) + '</span><b>' + esc(F(month)) + '</b></div></div>';
+  if (goalEdit) h += '<form class="gform" id="goalform"><input id="goalin" inputmode="numeric" autocomplete="off" aria-label="Objectif d\'épargne en F CFA" placeholder="Objectif en F CFA" value="' + (goal ? esc(nf.format(goal)) : '') + '"><button type="submit">OK</button></form>';
+  else if (goal) { const p = Math.min(100, total / goal * 100); h += '<div class="goal"><span class="bar"><i style="width:' + p + '%"></i></span><span class="hint">' + (total >= goal ? 'Objectif de ' + esc(F(goal)) + ' atteint.' : Math.round(total / goal * 100) + ' % de ton objectif de ' + esc(F(goal)) + ', reste ' + esc(F(goal - total))) + ' · <button class="glink" id="goalset" style="height:auto;border:0;padding:0;text-decoration:underline">modifier</button></span></div>'; }
+  else h += '<button class="glink" id="goalset">Fixer un objectif d\'épargne</button>';
+  const ms = [5, 4, 3, 2, 1, 0].map(k => shift(S.month, -k)), vals = ms.map(m => all.filter(t => t.date.slice(0, 7) === m).reduce((a, t) => a + t.amount, 0)), max = Math.max(1, ...vals);
+  h += '<h3>Les 6 derniers mois</h3><div class="trend">' + ms.map((m, i) => '<div class="tr"><span>' + MSHORT[Number(m.slice(5)) - 1] + '</span><div class="tb"><div class="o"><i style="width:' + (vals[i] / max * 70) + '%"></i>' + esc(F(vals[i])) + '</div></div></div>').join('') + '</div>';
+  const last = all.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.ts - a.ts).slice(0, 5);
+  if (last.length) h += '<h3>Dernières mises de côté</h3>' + last.map(t => '<button class="tx" data-id="' + esc(t.id) + '"><span class="nm">' + esc(dayName(t.date)) + ' ' + t.date.slice(0, 4) + '</span><span class="am">' + esc(F(t.amount)) + '</span><small>' + esc(t.note || 'Épargne') + '</small></button>').join('');
+  $('sav').innerHTML = h;
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('#goalset')) { goalEdit = true; renderSav(); setTimeout(() => $('goalin')?.focus(), 30); }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'goalform') return;
+  e.preventDefault(); P.goal = digits($('goalin').value); goalEdit = false; saveP(); renderSav(); toast(P.goal ? 'Objectif enregistré : ' + F(P.goal) : 'Objectif retiré');
+});
 function renderWeek() {
   const wk = cats().filter(c => c.type === 'out' && c.period === 'week' && c.budget > 0);
   let h = '<h2>Cette semaine</h2>';
@@ -480,7 +519,7 @@ function renderMonth() {
   const outs = cats().filter(c => c.type === 'out');
   const shown = outs.filter(c => (spent.get(c.id) || 0) > 0 || c.budget > 0).sort((a, b) => (spent.get(b.id) || 0) - (spent.get(a.id) || 0));
   const orphan = list.filter(t => t.type === 'out' && !cm.has(t.cat)).reduce((a, t) => a + t.amount, 0);
-  renderChart(outs, spent, list); renderWeek();
+  renderChart(outs, spent, list); renderWeek(); renderSav();
   const scale = Math.max(1, orphan, ...shown.map(c => Math.max(monthBudget(c, S.month), spent.get(c.id) || 0)));
   let h = shown.map(c => catRow(c, spent.get(c.id) || 0, monthBudget(c, S.month), scale, c.period === 'week' ? ' · ' + F(c.budget) + ' par semaine' : '')).join('');
   if (orphan) h += '<div class="row"><span class="nm">Sans catégorie</span><span class="vl">' + esc(F(orphan)) + '</span>' + bar(orphan, 0, scale) + '</div>';
@@ -681,7 +720,7 @@ renderHero();
 // data : tout est stocké sur cet appareil, rien ne part sur un serveur.
 // Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
 // et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
-const APPV = 6;
+const APPV = 7;
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
 let DB = {tx: {}, cats: {}}, savedAt = 0;
@@ -743,7 +782,7 @@ function col(name) {
 }
 
 // profil (photo et prénom)
-let P = {name: '', photo: '', lastExport: 0};
+let P = {name: '', photo: '', lastExport: 0, goal: 0};
 try { P = {...P, ...(JSON.parse(localStorage.getItem(PKEY) || '{}') || {})}; } catch (e) {}
 const saveP = () => { P.at = Date.now(); idbSet(PKEY, {...P}).catch(() => {}); try { localStorage.setItem(PKEY, JSON.stringify(P)); return true; } catch (e) { return !!self.indexedDB; } };
 const PH = 'icons/avatar-placeholder.svg';
@@ -790,7 +829,7 @@ function download(name, text, type) {
 }
 const stamp = () => todayStr();
 $('expjson').onclick = () => {
-  const data = {app: 'mon-budget', format: 1, exported: new Date().toISOString(), tx: DB.tx, cats: DB.cats, profile: {name: P.name || '', photo: P.photo || ''}};
+  const data = {app: 'mon-budget', format: 1, exported: new Date().toISOString(), tx: DB.tx, cats: DB.cats, profile: {name: P.name || '', photo: P.photo || '', goal: Number(P.goal) || 0}};
   download('mon-budget-sauvegarde-' + stamp() + '.json', JSON.stringify(data, null, 1), 'application/json');
   P.lastExport = Date.now(); saveP(); renderProfile(); banner('');
   toast('Sauvegarde exportée');
@@ -815,7 +854,7 @@ $('impfile').addEventListener('change', async e => {
     const tx = {}, cs = {};
     for (const [id, v] of Object.entries(x.tx || {})) if (okId(id) && v && typeof v === 'object') tx[id] = cleanTx(v);
     for (const [id, v] of Object.entries(x.cats || {})) if (okId(id) && v && typeof v === 'object') cs[id] = cleanCat(v);
-    const pr = x.profile && typeof x.profile === 'object' ? {name: String(x.profile.name || '').slice(0, 30), photo: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(String(x.profile.photo || '')) ? x.profile.photo : ''} : null;
+    const pr = x.profile && typeof x.profile === 'object' ? {name: String(x.profile.name || '').slice(0, 30), photo: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(String(x.profile.photo || '')) ? x.profile.photo : '', goal: Math.max(0, Math.round(Number(x.profile.goal) || 0))} : null;
     pending = {tx, cats: cs, profile: pr};
     const n = Object.keys(tx).length, d = x.exported ? new Date(x.exported) : null;
     $('imp-sum').textContent = 'Cette sauvegarde contient ' + n + ' opération' + (n > 1 ? 's' : '') + ' et ' + Object.keys(cs).length + ' réglage' + (Object.keys(cs).length > 1 ? 's' : '') + ' de catégorie' + (d && !isNaN(d) ? ', exportée le ' + d.toLocaleDateString('fr-FR', {day: 'numeric', month: 'long', year: 'numeric'}) : '') + '.';
@@ -827,7 +866,7 @@ async function applyImport(replace) {
   const before = {tx: DB.tx, cats: DB.cats};
   DB = replace ? {tx: pending.tx, cats: pending.cats} : {tx: {...pending.tx, ...DB.tx}, cats: {...pending.cats, ...DB.cats}};
   try { await persist(); } catch (e) { DB = before; $('imperr').textContent = 'L\'espace de stockage du téléphone est plein.'; $('dimp').close(); return; }
-  if (pending.profile) { if (replace || !P.name) P.name = pending.profile.name || P.name; if (replace || !P.photo) P.photo = pending.profile.photo || P.photo; saveP(); }
+  if (pending.profile) { if (replace || !P.name) P.name = pending.profile.name || P.name; if (replace || !P.photo) P.photo = pending.profile.photo || P.photo; if (replace || !P.goal) P.goal = pending.profile.goal || P.goal || 0; saveP(); }
   pending = null; $('dimp').close(); emit('tx'); emit('cats'); renderProfile();
   toast(replace ? 'Sauvegarde restaurée' : 'Sauvegarde ajoutée');
 }
