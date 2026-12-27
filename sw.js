@@ -1,9 +1,8 @@
 // Mon budget : met l'appli en cache pour qu'elle s'ouvre sans connexion.
 // Change VERSION à chaque mise à jour des fichiers pour que les téléphones prennent la nouvelle version.
-const VERSION = 'mon-budget-v2';
+const VERSION = 'mon-budget-v3';
 const FILES = [
   './',
-  'index.html',
   'manifest.webmanifest',
   'fonts/big-shoulders-display-latin.woff2',
   'fonts/manrope-latin.woff2',
@@ -16,7 +15,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => Promise.all([c.addAll(FILES.map(f => new Request(f, {cache: 'reload'}))), fetch('index.html', {cache: 'no-store'}).then(r => c.put('index.html', r))])).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -28,7 +27,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   if (req.mode === 'navigate') {
     // la page : réseau d'abord pour avoir la dernière version, cache si hors ligne
-    e.respondWith(fetch(req).then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put('index.html', copy)); return r; })
+    e.respondWith(fetch(req.url, {cache: 'no-store', credentials: 'same-origin'}).then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put('index.html', copy)); return r; })
       .catch(() => caches.match('index.html').then(r => r || caches.match('./'))));
     return;
   }

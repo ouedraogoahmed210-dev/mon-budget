@@ -260,6 +260,7 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
         <p id="instinfo" class="foot"></p>
         <div class="line"><button class="solid hide" id="instbtn">Installer Mon budget</button></div>
         <p class="foot" id="storeinfo"></p>
+        <p class="foot" id="verinfo"></p>
       </div>
     </section>
   </div>
@@ -658,6 +659,7 @@ renderHero();
 // data : tout est stocké sur cet appareil, rien ne part sur un serveur.
 // Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
 // et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
+const APPV = 3;
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
 let DB = {tx: {}, cats: {}}, savedAt = 0;
@@ -685,6 +687,7 @@ const hasData = () => Object.keys(DB.tx).length + Object.keys(DB.cats).length > 
 function loadDB() {
   try { const x = parseDB(JSON.parse(localStorage.getItem(KEY) || 'null')); if (x) { DB = {tx: x.tx, cats: x.cats}; savedAt = x.at; } } catch (e) {}
 }
+let mergeDone = Promise.resolve();
 async function persist() {
   savedAt = Date.now();
   const rec = record(); let lsErr = null, idbErr = null;
@@ -709,8 +712,8 @@ function col(name) {
       id = id || newId();
       return {
         id,
-        async set(data) { const old = DB[name][id]; DB[name][id] = data; try { await persist(); } catch (e) { if (old === undefined) delete DB[name][id]; else DB[name][id] = old; throw e; } emit(name); },
-        async delete() { const old = DB[name][id]; delete DB[name][id]; try { await persist(); } catch (e) { if (old !== undefined) DB[name][id] = old; throw e; } emit(name); }
+        async set(data) { await mergeDone; const old = DB[name][id]; DB[name][id] = data; try { await persist(); } catch (e) { if (old === undefined) delete DB[name][id]; else DB[name][id] = old; throw e; } emit(name); },
+        async delete() { await mergeDone; const old = DB[name][id]; delete DB[name][id]; try { await persist(); } catch (e) { if (old !== undefined) DB[name][id] = old; throw e; } emit(name); }
       };
     },
     onSnapshot(cb) { subs[name].push(cb); cb(snap(name)); }
@@ -825,8 +828,19 @@ async function renderStorage() {
     if (navigator.storage?.persisted && await navigator.storage.persisted()) t = 'Le téléphone garde tes données de façon durable.';
   } catch (e) {}
   $('storeinfo').textContent = t + (t ? ' ' : '') + 'Si tu effaces les données du navigateur ou changes de téléphone, restaure ta dernière sauvegarde.';
+  let st = 'stockage sûr indisponible';
+  try { await idb(); st = 'double enregistrement actif'; } catch (e) {}
+  $('verinfo').textContent = 'Version ' + APPV + ' · ' + st + '.';
 }
-if ('serviceWorker' in navigator && location.protocol !== 'file:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {}));
+}
+// à la sortie, on réécrit une dernière fois dans le stockage durable
+const flush = () => { if (savedAt) idbSet(KEY, record()).catch(() => {}); };
+addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
 // démarrage
 let lsOk = true;
@@ -834,7 +848,9 @@ try { localStorage.setItem('mon-budget:test', '1'); localStorage.removeItem('mon
 renderInstall(); renderStorage();
 (async () => {
 loadDB();
-try { await Promise.race([mergeStores(), new Promise(r => setTimeout(r, 2500))]); } catch (e) {}
+mergeDone = mergeStores().then(() => true, () => false);
+const quick = await Promise.race([mergeDone, new Promise(r => setTimeout(() => r('late'), 2500))]);
+if (quick === 'late') mergeDone.then(() => { emit('tx'); emit('cats'); renderProfile(); });
 S.txCol = col('tx'); S.catCol = col('cats');
 S.txCol.onSnapshot(snap => {
   S.tx = snap.docs.map(d => { const x = d.data() || {}; return {id: d.id, type: x.type === 'in' ? 'in' : 'out', amount: Math.max(0, Math.round(Number(x.amount) || 0)), cat: String(x.cat || ''), date: String(x.date || ''), note: String(x.note || ''), ts: Number(x.ts) || 0}; });
