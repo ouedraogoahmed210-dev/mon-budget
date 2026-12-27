@@ -470,7 +470,7 @@ function renderChart(outs, spent, list) {
   const L = (lab, v, k) => '<div><span>' + (k ? '<i style="background:' + k + '"></i>' : '') + esc(lab) + '</span><b>' + esc(F(v)) + '</b></div>';
   $('chleg').innerHTML = totB
     ? L('Budget du mois', totB) + L('Dépensé', sp, 'var(--b)') + (over ? L('Dépassement', sp - totB, '#9c3610') : L('Disponible', totB - sp, 'var(--gl)')) + (hors ? L('Dépensé hors budget', hors) : '') + '<p>' + Math.round(sp / totB * 100) + ' % de ton budget du mois est utilisé.</p>'
-    : '<p>Fixe un budget sur tes catégories (par mois ou par semaine) dans l\'onglet Catégories et budgets, et ce graphique te montrera ce qu\'il te reste.</p>' + (hors ? L('Dépensé ce mois', hors) : '');
+    : '<p>Fixe un budget sur tes catégories (par mois ou par semaine) dans l\'onglet Budgets, et ce graphique te montrera ce qu\'il te reste.</p>' + (hors ? L('Dépensé ce mois', hors) : '');
 }
 
 // Épargne : les opérations de la catégorie Épargne (et des catégories dont le nom contient « pargne »)
