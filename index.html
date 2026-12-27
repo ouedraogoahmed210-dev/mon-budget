@@ -60,7 +60,7 @@ button{cursor:pointer}
 .mnote{margin:10px 0 0;font-size:15px;color:#e5dac4}
 .tabs{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
 .tabs .wrap{display:flex;gap:4px;overflow-x:auto}
-.tabs button{flex:none;height:50px;padding:0 14px;border:0;background:none;font-weight:700;color:var(--soft);border-bottom:3px solid transparent}
+.tabs button{flex:none;height:50px;padding:0 12px;border:0;background:none;font-weight:700;color:var(--soft);border-bottom:3px solid transparent}
 .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--b)}
 .view[hidden]{display:none}
 .sub{color:var(--soft);margin:0 0 16px}
@@ -179,7 +179,7 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
   <div class="wrap" role="tablist">
     <button role="tab" id="t-mois" aria-selected="true" data-v="mois">Ce mois</button>
     <button role="tab" id="t-hist" aria-selected="false" data-v="hist">Historique</button>
-    <button role="tab" id="t-cats" aria-selected="false" data-v="cats">Catégories et budgets</button>
+    <button role="tab" id="t-cats" aria-selected="false" data-v="cats">Budgets</button>
     <button role="tab" id="t-set" aria-selected="false" data-v="set">Réglages</button>
   </div>
 </nav>
@@ -373,6 +373,13 @@ function cats() {
 const catById = () => { const m = new Map(); for (const c of cats()) m.set(c.id, c); return m; };
 const catName = (m, id) => m.get(id)?.name || 'Sans catégorie';
 
+function normDate(d, ts) {
+  d = String(d || '').trim(); let m;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+  if ((m = d.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return m[1] + '-' + pad(m[2]) + '-' + pad(m[3]);
+  if ((m = d.match(/^(\d{1,2})[\/.](\d{1,2})[\/.](\d{4})$/))) return m[3] + '-' + pad(m[2]) + '-' + pad(m[1]);
+  const t = new Date(Number(ts) || Date.now()); return isNaN(t) ? todayStr() : ymd(t);
+}
 function monthTx(ym) { return S.tx.filter(t => String(t.date || '').slice(0, 7) === ym); }
 function sums(list) { let i = 0, o = 0; for (const t of list) t.type === 'in' ? i += t.amount : o += t.amount; return {i, o}; }
 
@@ -495,7 +502,7 @@ function renderHist() {
   list.sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.ts || 0) - (a.ts || 0));
   const {i, o} = sums(list);
   $('hsub').textContent = list.length ? list.length + ' opération' + (list.length > 1 ? 's' : '') + (all ? ' au total' : ' en ' + mName(S.month)) + ' · entrées ' + F(i) + ' · sorties ' + F(o) : 'Touche une ligne pour la modifier.';
-  if (!list.length) { $('hlist').innerHTML = '<p class="empty-l">' + (S.tx.length ? 'Aucune opération ne correspond.' : 'Aucune opération pour l\'instant.') + '</p>'; return; }
+  if (!list.length) { $('hlist').innerHTML = '<p class="empty-l">' + (!S.tx.length ? 'Aucune opération pour l\'instant.' : !all && !ty && !ca && !q ? 'Aucune opération en ' + esc(mName(S.month)) + '. Tu en as ' + S.tx.length + ' au total : choisis « Tous les mois » pour les voir.' : 'Aucune opération ne correspond.') + '</p>'; return; }
   let h = '', cur = '';
   const dayTot = new Map();
   for (const t of list) { const k = t.date; const v = dayTot.get(k) || 0; dayTot.set(k, v + (t.type === 'in' ? t.amount : -t.amount)); }
@@ -539,6 +546,9 @@ function toast(msg, undo) {
   clearTimeout(tt); tt = setTimeout(() => { $('toast').hidden = true; undoFn = null; }, undo ? 7000 : 3000);
 }
 function banner(msg) { $('banner').textContent = msg || ''; $('banner').hidden = !msg; }
+// si quelque chose plante sur un téléphone, on l'affiche pour pouvoir le corriger
+addEventListener('error', e => banner('Un problème est survenu : ' + (e.message || 'erreur') + (e.lineno ? ' (ligne ' + e.lineno + ')' : '') + '. Envoie-moi ce message.'));
+addEventListener('unhandledrejection', e => banner('Un problème est survenu : ' + (e.reason?.message || e.reason || 'erreur') + '. Envoie-moi ce message.'));
 
 const txType = () => $('f-in').checked ? 'in' : 'out';
 function openTx(t) {
@@ -558,7 +568,7 @@ function prev() { const n = digits($('f-amt').value); $('f-prev').textContent = 
 
 async function saveTx(e) {
   e.preventDefault();
-  const amount = digits($('f-amt').value), date = $('f-date').value, cat = $('f-cat').value;
+  const amount = digits($('f-amt').value), date = $('f-date').value ? normDate($('f-date').value) : '', cat = $('f-cat').value;
   if (!amount) { $('f-err').textContent = 'Indique un montant.'; return; }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { $('f-err').textContent = 'Choisis une date.'; return; }
   const data = {type: txType(), amount, cat, date, note: $('f-note').value.trim().slice(0, 140), ts: S.edit?.ts || Date.now()};
@@ -659,7 +669,7 @@ renderHero();
 // data : tout est stocké sur cet appareil, rien ne part sur un serveur.
 // Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
 // et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
-const APPV = 3;
+const APPV = 4;
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
 let DB = {tx: {}, cats: {}}, savedAt = 0;
@@ -725,13 +735,14 @@ let P = {name: '', photo: '', lastExport: 0};
 try { P = {...P, ...(JSON.parse(localStorage.getItem(PKEY) || '{}') || {})}; } catch (e) {}
 const saveP = () => { P.at = Date.now(); idbSet(PKEY, {...P}).catch(() => {}); try { localStorage.setItem(PKEY, JSON.stringify(P)); return true; } catch (e) { return !!self.indexedDB; } };
 const PH = 'icons/avatar-placeholder.svg';
+const lastTx = () => { if (!S.tx.length) return ''; const d = S.tx.reduce((a, t) => t.date > a ? t.date : a, ''); return d ? ', la plus récente datée du ' + dayName(d) : ''; };
 function renderProfile() {
   $('avaimg').src = $('setimg').src = P.photo || PH;
   $('myname').textContent = P.name || 'Mon budget';
   if (document.activeElement !== $('s-name')) $('s-name').value = P.name || '';
   $('rmphoto').hidden = !P.photo;
   const n = S.tx.length;
-  if (!P.lastExport) $('bkinfo').innerHTML = n ? '<span class="warn">Aucune sauvegarde faite pour l\'instant.</span> Tu as ' + n + ' opération' + (n > 1 ? 's' : '') + ' sur ce téléphone.' : 'Aucune sauvegarde pour l\'instant.';
+  if (!P.lastExport) $('bkinfo').innerHTML = n ? '<span class="warn">Aucune sauvegarde faite pour l\'instant.</span> Tu as ' + n + ' opération' + (n > 1 ? 's' : '') + ' sur ce téléphone' + esc(lastTx()) + '.' : 'Aucune sauvegarde pour l\'instant.';
   else { const d = new Date(P.lastExport), days = Math.floor((Date.now() - P.lastExport) / 864e5); $('bkinfo').innerHTML = (days > 30 ? '<span class="warn">' : '<span>') + 'Dernière sauvegarde le ' + esc(d.toLocaleDateString('fr-FR', {day: 'numeric', month: 'long', year: 'numeric'})) + '.</span>'; }
 }
 function pickPhoto(file) {
@@ -853,9 +864,10 @@ const quick = await Promise.race([mergeDone, new Promise(r => setTimeout(() => r
 if (quick === 'late') mergeDone.then(() => { emit('tx'); emit('cats'); renderProfile(); });
 S.txCol = col('tx'); S.catCol = col('cats');
 S.txCol.onSnapshot(snap => {
-  S.tx = snap.docs.map(d => { const x = d.data() || {}; return {id: d.id, type: x.type === 'in' ? 'in' : 'out', amount: Math.max(0, Math.round(Number(x.amount) || 0)), cat: String(x.cat || ''), date: String(x.date || ''), note: String(x.note || ''), ts: Number(x.ts) || 0}; });
+  S.tx = snap.docs.map(d => { const x = d.data() || {}; return {id: d.id, type: x.type === 'in' ? 'in' : 'out', amount: Math.max(0, Math.round(Number(x.amount) || 0)), cat: String(x.cat || ''), date: normDate(x.date, x.ts), note: String(x.note || ''), ts: Number(x.ts) || 0}; });
   S.ready = true; $('add').disabled = false; $('add').textContent = 'Ajouter une opération';
-  render(); renderProfile();
+  try { render(); } catch (e) { banner('Un problème est survenu à l\'affichage : ' + (e?.message || e) + '. Envoie-moi ce message.'); }
+  renderProfile();
 });
 S.catCol.onSnapshot(snap => {
   const m = new Map();
