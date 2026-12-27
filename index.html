@@ -101,6 +101,9 @@ button{cursor:pointer}
 .legend{display:flex;gap:16px;font-size:14px;color:var(--soft);margin:0 0 6px}
 .legend i{display:inline-block;width:12px;height:10px;background:var(--ink);margin-right:6px;border-radius:5px}
 .legend .o i{background:var(--b)}
+.hnav{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--panel);border-radius:26px;padding:4px;margin:0 0 12px;max-width:360px}
+.hnav button{width:44px;height:44px;border:0;border-radius:22px;background:none;font-size:24px;line-height:1;color:var(--b)}
+.hnav span{font-weight:700;text-transform:capitalize}
 .filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px}
 input,select{height:48px;border:1.5px solid var(--line);background:var(--bg);padding:0 12px;font-size:16px;border-radius:10px;width:100%}
 input:focus,select:focus{border-color:var(--b);outline:none}
@@ -215,6 +218,7 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
 
     <section class="view" id="v-hist" hidden>
       <h2>Historique</h2>
+      <div class="hnav"><button id="hprev" aria-label="Mois précédent">‹</button><span id="hlabel"></span><button id="hnext" aria-label="Mois suivant">›</button></div>
       <p class="sub" id="hsub">Toutes tes opérations du mois choisi. Touche une ligne pour la modifier.</p>
       <div class="filters">
         <select id="h-type" aria-label="Type"><option value="">Tout</option><option value="out">Dépenses</option><option value="in">Revenus</option></select>
@@ -389,7 +393,7 @@ function sums(list) { let i = 0, o = 0; for (const t of list) t.type === 'in' ? 
 
 function renderHero() {
   const list = monthTx(S.month), {i, o} = sums(list), cm = catById();
-  $('mlabel').textContent = mName(S.month);
+  $('mlabel').textContent = mName(S.month); if ($('hlabel')) $('hlabel').textContent = mName(S.month);
   const sol = i - o;
   $('solde').textContent = (sol > 0 ? '+' : sol < 0 ? '−' : '') + F(Math.abs(sol));
   $('tin').textContent = F(i); $('tout').textContent = F(o);
@@ -547,7 +551,7 @@ function setTab(v) {
 let tt, undoFn = null;
 function toast(msg, undo) {
   $('tmsg').textContent = msg; undoFn = undo || null; $('tundo').hidden = !undo; $('toast').hidden = false;
-  clearTimeout(tt); tt = setTimeout(() => { $('toast').hidden = true; undoFn = null; }, undo ? 7000 : 3000);
+  clearTimeout(tt); tt = setTimeout(() => { $('toast').hidden = true; undoFn = null; }, undo || msg.length > 60 ? 7000 : 3000);
 }
 function banner(msg) { $('banner').textContent = msg || ''; $('banner').hidden = !msg; }
 // si quelque chose plante sur un téléphone, on l'affiche pour pouvoir le corriger
@@ -562,7 +566,7 @@ function openTx(t) {
   fillCatSelect(txType(), t?.cat);
   $('f-amt').value = t ? nf.format(t.amount) : '';
   const td = todayStr();
-  $('f-date').value = t ? t.date : td;
+  $('f-date').value = t ? t.date : (S.month === td.slice(0, 7) ? td : S.month + '-01');
   $('f-note').value = t?.note || '';
   $('f-del').hidden = !t; $('f-err').textContent = ''; prev();
   $('dtx').showModal();
@@ -646,6 +650,8 @@ async function delCat() {
 // events
 $('mprev').onclick = () => { S.month = shift(S.month, -1); render(); };
 $('mnext').onclick = () => { S.month = shift(S.month, 1); render(); };
+$('hprev').onclick = () => { S.month = shift(S.month, -1); render(); };
+$('hnext').onclick = () => { S.month = shift(S.month, 1); render(); };
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => setTab(b.dataset.v);
 $('add').onclick = () => openTx(null);
 $('ftx').addEventListener('submit', saveTx);
@@ -675,7 +681,7 @@ renderHero();
 // data : tout est stocké sur cet appareil, rien ne part sur un serveur.
 // Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
 // et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
-const APPV = 5;
+const APPV = 6;
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
 let DB = {tx: {}, cats: {}}, savedAt = 0;
@@ -873,19 +879,22 @@ loadDB();
 mergeDone = mergeStores().then(() => true, () => false);
 const quick = await Promise.race([mergeDone, new Promise(r => setTimeout(() => r('late'), 2500))]);
 if (quick === 'late') mergeDone.then(() => { emit('tx'); emit('cats'); renderProfile(); });
-// réparation unique : des opérations saisies en regardant un autre mois ont pris le 1er de ce mois
-// comme date (ex. 1er janvier) au lieu du jour de saisie. On leur redonne leur jour de saisie.
+// Annulation de la réparation de la version 5, qui avait déplacé à tort vers leur jour de saisie
+// des opérations datées volontairement du 1er d'un mois suivant. On les remet au 1er de ce mois.
 try {
-  if (!localStorage.getItem('mon-budget:fix-dates-1')) {
-    let fixed = 0;
+  const n = parseInt(localStorage.getItem('mon-budget:fix-dates-1') || '0', 10) || 0;
+  if (n > 0 && !localStorage.getItem('mon-budget:undo-fix-dates-1')) {
+    const cutoff = Date.parse('2026-12-27T10:17:00Z'); let undone = 0;
     for (const x of Object.values(DB.tx)) {
-      const ts = Number(x?.ts), d = String(x?.date || '');
-      if (!ts || x.edited || !/^\d{4}-\d{2}-01$/.test(d)) continue;
+      const ts = Number(x?.ts);
+      if (undone >= n || !ts || ts >= cutoff || x.edited) continue;
       const made = ymd(new Date(ts));
-      if (d > todayStr() && d > made && d.slice(0, 7) !== made.slice(0, 7)) { x.date = made; fixed++; }
+      if (String(x.date) !== made) continue;
+      const nm = shift(made.slice(0, 7), 1);
+      x.date = nm + '-01'; undone++;
     }
-    if (fixed) { await mergeDone; await persist(); }
-    localStorage.setItem('mon-budget:fix-dates-1', String(fixed));
+    if (undone) { await mergeDone; await persist(); }
+    localStorage.setItem('mon-budget:undo-fix-dates-1', String(undone));
   }
 } catch (e) {}
 S.txCol = col('tx'); S.catCol = col('cats');
@@ -895,7 +904,7 @@ S.txCol.onSnapshot(snap => {
   S.ready = true; $('add').disabled = false; $('add').textContent = 'Ajouter une opération';
   if (firstLoad && S.tx.length && !monthTx(S.month).length) {
     const last = S.tx.reduce((a, t) => t.date > a ? t.date : a, '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(last) && last !== S.month) { S.month = last; banner('Aucune opération ce mois-ci : je t\'affiche ' + mName(last) + ', le mois de ta dernière opération. Utilise ‹ › en haut pour changer de mois.'); }
+    if (/^\d{4}-\d{2}$/.test(last) && last !== S.month) { S.month = last; setTimeout(() => toast('Je t\'affiche ' + mName(last) + ', le mois de ta dernière opération. Change de mois avec ‹ › en haut.'), 300); }
   }
   try { render(); } catch (e) { banner('Un problème est survenu à l\'affichage : ' + (e?.message || e) + '. Envoie-moi ce message.'); }
   renderProfile();
