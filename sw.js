@@ -1,6 +1,6 @@
 // Mon budget : met l'appli en cache pour qu'elle s'ouvre sans connexion.
 // Change VERSION à chaque mise à jour des fichiers pour que les téléphones prennent la nouvelle version.
-const VERSION = 'mon-budget-v4';
+const VERSION = 'mon-budget-v5';
 const FILES = [
   './',
   'manifest.webmanifest',

@@ -261,6 +261,10 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
         <div class="line"><button class="solid hide" id="instbtn">Installer Mon budget</button></div>
         <p class="foot" id="storeinfo"></p>
         <p class="foot" id="verinfo"></p>
+
+        <h3>Opérations enregistrées sur ce téléphone</h3>
+        <p class="foot">Les dernières opérations telles qu'elles sont stockées, pour vérifier que rien ne se perd.</p>
+        <div id="diag" class="foot"></div>
       </div>
     </section>
   </div>
@@ -293,7 +297,7 @@ label{display:grid;gap:4px;font-weight:700;font-size:15px}
     <input class="amt" id="f-amt" inputmode="numeric" autocomplete="off" placeholder="0">
     <label for="f-cat">Catégorie</label>
     <select id="f-cat"></select>
-    <label for="f-date">Date</label>
+    <label for="f-date">Date <span class="prev" id="f-dprev"></span></label>
     <input type="date" id="f-date">
     <label for="f-note">Note</label>
     <input id="f-note" maxlength="140" placeholder="Ex. marché de Rood Woko, recharge data…">
@@ -558,13 +562,13 @@ function openTx(t) {
   fillCatSelect(txType(), t?.cat);
   $('f-amt').value = t ? nf.format(t.amount) : '';
   const td = todayStr();
-  $('f-date').value = t ? t.date : (S.month === td.slice(0, 7) ? td : S.month + '-01');
+  $('f-date').value = t ? t.date : td;
   $('f-note').value = t?.note || '';
   $('f-del').hidden = !t; $('f-err').textContent = ''; prev();
   $('dtx').showModal();
   if (!t) setTimeout(() => $('f-amt').focus(), 50);
 }
-function prev() { const n = digits($('f-amt').value); $('f-prev').textContent = n ? '· ' + F(n) : ''; }
+function prev() { const n = digits($('f-amt').value); $('f-prev').textContent = n ? '· ' + F(n) : ''; const d = $('f-date').value; $('f-dprev').textContent = /^\d{4}-\d{2}-\d{2}$/.test(d) ? '· ' + dayName(d) + ' ' + d.slice(0, 4) : ''; }
 
 async function saveTx(e) {
   e.preventDefault();
@@ -578,8 +582,9 @@ async function saveTx(e) {
     const ref = S.edit ? S.txCol.doc(S.edit.id) : S.txCol.doc();
     await ref.set(data);
     $('dtx').close();
+    const other = date.slice(0, 7) !== todayStr().slice(0, 7);
     if (date.slice(0, 7) !== S.month) { S.month = date.slice(0, 7); render(); }
-    toast(S.edit ? 'Opération modifiée' : (data.type === 'in' ? 'Revenu enregistré : ' : 'Dépense enregistrée : ') + F(amount));
+    toast((S.edit ? 'Opération modifiée' : (data.type === 'in' ? 'Revenu enregistré : ' : 'Dépense enregistrée : ') + F(amount)) + (other ? ' en ' + mName(date.slice(0, 7)) : ''));
   } catch (err) {
     $('f-err').textContent = err?.code === 'quota_exceeded' ? 'L\'espace de stockage est plein.' : 'Enregistrement impossible pour l\'instant. Réessaie.';
   } finally { $('f-save').disabled = false; }
@@ -647,6 +652,7 @@ $('ftx').addEventListener('submit', saveTx);
 $('f-cancel').onclick = () => $('dtx').close();
 $('f-del').onclick = delTx;
 $('f-amt').addEventListener('input', prev);
+$('f-date').addEventListener('input', prev); $('f-date').addEventListener('change', prev);
 $('f-amt').addEventListener('blur', () => { const n = digits($('f-amt').value); $('f-amt').value = n ? nf.format(n) : ''; });
 for (const id of ['f-out', 'f-in']) $(id).addEventListener('change', () => fillCatSelect(txType()));
 $('fcat').addEventListener('submit', saveCat);
@@ -669,7 +675,7 @@ renderHero();
 // data : tout est stocké sur cet appareil, rien ne part sur un serveur.
 // Double enregistrement : IndexedDB (durable, c'est lui qui compte sur iPhone en mode écran d'accueil)
 // et localStorage (lecture immédiate au démarrage). Au démarrage on garde la copie la plus récente.
-const APPV = 4;
+const APPV = 5;
 const KEY = 'mon-budget:data:v1', PKEY = 'mon-budget:profile:v1';
 const subs = {tx: [], cats: []};
 let DB = {tx: {}, cats: {}}, savedAt = 0;
@@ -736,7 +742,12 @@ try { P = {...P, ...(JSON.parse(localStorage.getItem(PKEY) || '{}') || {})}; } c
 const saveP = () => { P.at = Date.now(); idbSet(PKEY, {...P}).catch(() => {}); try { localStorage.setItem(PKEY, JSON.stringify(P)); return true; } catch (e) { return !!self.indexedDB; } };
 const PH = 'icons/avatar-placeholder.svg';
 const lastTx = () => { if (!S.tx.length) return ''; const d = S.tx.reduce((a, t) => t.date > a ? t.date : a, ''); return d ? ', la plus récente datée du ' + dayName(d) : ''; };
+function renderDiag() {
+  const raw = Object.entries(DB.tx).sort((a, b) => (Number(b[1]?.ts) || 0) - (Number(a[1]?.ts) || 0)).slice(0, 15);
+  $('diag').innerHTML = raw.length ? raw.map(([id, x]) => '<div>' + esc(String(x?.date)) + ' · ' + (x?.type === 'in' ? 'revenu' : 'dépense') + ' · ' + esc(F(Number(x?.amount) || 0)) + ' · ' + esc(catName(catById(), x?.cat)) + '</div>').join('') + '<div>Mois affiché : ' + esc(S.month) + ' · aujourd\'hui : ' + esc(todayStr()) + '</div>' : 'Aucune opération enregistrée.';
+}
 function renderProfile() {
+  try { renderDiag(); } catch (e) {}
   $('avaimg').src = $('setimg').src = P.photo || PH;
   $('myname').textContent = P.name || 'Mon budget';
   if (document.activeElement !== $('s-name')) $('s-name').value = P.name || '';
@@ -862,10 +873,30 @@ loadDB();
 mergeDone = mergeStores().then(() => true, () => false);
 const quick = await Promise.race([mergeDone, new Promise(r => setTimeout(() => r('late'), 2500))]);
 if (quick === 'late') mergeDone.then(() => { emit('tx'); emit('cats'); renderProfile(); });
+// réparation unique : des opérations saisies en regardant un autre mois ont pris le 1er de ce mois
+// comme date (ex. 1er janvier) au lieu du jour de saisie. On leur redonne leur jour de saisie.
+try {
+  if (!localStorage.getItem('mon-budget:fix-dates-1')) {
+    let fixed = 0;
+    for (const x of Object.values(DB.tx)) {
+      const ts = Number(x?.ts), d = String(x?.date || '');
+      if (!ts || x.edited || !/^\d{4}-\d{2}-01$/.test(d)) continue;
+      const made = ymd(new Date(ts));
+      if (d > todayStr() && d > made && d.slice(0, 7) !== made.slice(0, 7)) { x.date = made; fixed++; }
+    }
+    if (fixed) { await mergeDone; await persist(); }
+    localStorage.setItem('mon-budget:fix-dates-1', String(fixed));
+  }
+} catch (e) {}
 S.txCol = col('tx'); S.catCol = col('cats');
 S.txCol.onSnapshot(snap => {
   S.tx = snap.docs.map(d => { const x = d.data() || {}; return {id: d.id, type: x.type === 'in' ? 'in' : 'out', amount: Math.max(0, Math.round(Number(x.amount) || 0)), cat: String(x.cat || ''), date: normDate(x.date, x.ts), note: String(x.note || ''), ts: Number(x.ts) || 0}; });
+  const firstLoad = !S.ready;
   S.ready = true; $('add').disabled = false; $('add').textContent = 'Ajouter une opération';
+  if (firstLoad && S.tx.length && !monthTx(S.month).length) {
+    const last = S.tx.reduce((a, t) => t.date > a ? t.date : a, '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(last) && last !== S.month) { S.month = last; banner('Aucune opération ce mois-ci : je t\'affiche ' + mName(last) + ', le mois de ta dernière opération. Utilise ‹ › en haut pour changer de mois.'); }
+  }
   try { render(); } catch (e) { banner('Un problème est survenu à l\'affichage : ' + (e?.message || e) + '. Envoie-moi ce message.'); }
   renderProfile();
 });
