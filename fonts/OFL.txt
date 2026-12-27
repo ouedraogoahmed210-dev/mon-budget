@@ -1,0 +1,5 @@
+Big Shoulders Display — Copyright 2019 The Big Shoulders Project Authors (https://github.com/xotypeco/big_shoulders)
+Manrope — Copyright 2018 The Manrope Project Authors (https://github.com/sharanda/manrope)
+
+These Font Software are licensed under the SIL Open Font License, Version 1.1.
+The license is available with a FAQ at: https://openfontlicense.org
